@@ -120,8 +120,9 @@ func (r *workspaceObjectErasureRepository) PendingOlderThan(ctx context.Context,
 }
 
 // workspaceObjectCandidates lists every key the workspaces' campaign
-// attachments and email images name, with the workspace that names it and, for
-// an attachment, whether the campaign in its key is one of that workspace's own.
+// attachments, email images and unibox attachments name, with the workspace
+// that names it and, for a campaign attachment, whether the campaign in its key
+// is one of that workspace's own.
 const workspaceObjectCandidates = `
 	SELECT c.organization_id, x.s3_key,
 	       EXISTS (SELECT 1 FROM campaigns k
@@ -133,7 +134,11 @@ const workspaceObjectCandidates = `
 	UNION ALL
 	SELECT i.organization_id, i.storage_key, false
 	  FROM email_images i
-	 WHERE i.organization_id = ANY($1)`
+	 WHERE i.organization_id = ANY($1)
+	UNION ALL
+	SELECT u.organization_id, u.s3_key, false
+	  FROM unibox_attachments u
+	 WHERE u.organization_id = ANY($1)`
 
 // lockWorkspaceCampaigns takes the workspaces' campaigns FOR UPDATE, the one
 // row lock that conflicts with the FOR KEY SHARE an attachment insert takes on
@@ -149,13 +154,15 @@ const lockWorkspaceCampaigns = `
 // cascade away with the workspace.
 //
 // The caller must already hold the workspaces' organizations rows FOR UPDATE.
-// That blocks new campaigns and new email images, whose foreign keys name the
-// workspace; attachments name a campaign, so their campaigns are locked here
-// before the keys are read, and the locks last until the delete commits.
+// That blocks new campaigns, email images and unibox attachments, whose foreign
+// keys name the workspace; campaign attachments name a campaign, so their
+// campaigns are locked here before the keys are read, and the locks last until
+// the delete commits.
 //
 // A row's key is data (an archive import or a bug could leave any string in
 // it), so only a key under the workspace's own prefix is recorded:
-// attachments/<one of its campaigns>/<name> or email-images/<it>/<name>.
+// attachments/<one of its campaigns>/<name>, email-images/<it>/<name> or
+// unibox-attachments/<it>/<name>.
 // Campaign ids are unique on the instance, so such an object can belong to no
 // other workspace, and a forged row can never delete someone else's file.
 func EnqueueWorkspaceObjectErasures(ctx context.Context, tx pgx.Tx, orgIDs []uuid.UUID) (int, error) {
@@ -212,8 +219,8 @@ func EnqueueWorkspaceObjectErasures(ctx context.Context, tx pgx.Tx, orgIDs []uui
 
 // workspaceOwnsObject reports whether key sits under orgID's own prefix, in
 // the shape the product writes: attachments/<campaign>/<name>, whose campaign
-// the caller has checked belongs to orgID (ownCampaign), or
-// email-images/<orgID>/<name>.
+// the caller has checked belongs to orgID (ownCampaign),
+// email-images/<orgID>/<name> or unibox-attachments/<orgID>/<name>.
 func workspaceOwnsObject(key string, orgID uuid.UUID, ownCampaign bool) bool {
 	parts := strings.Split(key, "/")
 	if len(parts) != 3 {
@@ -227,7 +234,7 @@ func workspaceOwnsObject(key string, orgID uuid.UUID, ownCampaign bool) bool {
 	case "attachments/":
 		_, err := uuid.Parse(parts[1])
 		return err == nil && ownCampaign
-	case models.EmailImageKeyPrefix:
+	case models.EmailImageKeyPrefix, models.UniboxAttachmentKeyPrefix:
 		return parts[1] == orgID.String()
 	}
 	return false
